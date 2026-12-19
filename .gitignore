@@ -1,0 +1,23 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Môi trường ảo (thường được tạo từ setup_env.bat)
+venv/
+.venv/
+env/
+
+# Thư mục build của PyInstaller (khi chạy với TradingViewFree.spec)
+build/
+dist/
+
+# File cấu hình nhạy cảm (nếu sau này có thêm API key/token)
+.env
+
+# File rác của hệ điều hành & trình soạn thảo
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+*.log
