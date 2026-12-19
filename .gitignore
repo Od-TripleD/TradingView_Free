@@ -7,6 +7,7 @@ __pycache__/
 venv/
 .venv/
 env/
+setup_env.bat/
 
 # Thư mục build của PyInstaller (khi chạy với TradingViewFree.spec)
 build/
