@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -18,6 +19,7 @@ ASSETS_DIR = BASE_DIR / "assets"
 DATA_DIR = Path(os.environ.get("LOCALAPPDATA", str(BASE_DIR))) / "TradingViewFree"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DRAWINGS_PATH = DATA_DIR / "drawings.json"
+ALERTS_PATH = DATA_DIR / "alerts.json"
 
 JS_FILES = [
     "core/state.js",
@@ -70,6 +72,47 @@ async def write_drawings_atomic(payload: str) -> None:
         tmp = DRAWINGS_PATH.with_suffix(".json.tmp")
         tmp.write_text(payload, encoding="utf-8")
         os.replace(tmp, DRAWINGS_PATH)
+
+
+def read_alerts_seed_json() -> str:
+    if not ALERTS_PATH.exists():
+        return "[]"
+    try:
+        raw = ALERTS_PATH.read_text(encoding="utf-8").strip()
+        if not raw:
+            return "[]"
+        data = json.loads(raw)
+        return raw if isinstance(data, list) else "[]"
+    except Exception:
+        return "[]"
+
+
+async def write_alerts_atomic(payload: str) -> None:
+    async with DISK_WRITE_LOCK:
+        tmp = ALERTS_PATH.with_suffix(".json.tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, ALERTS_PATH)
+
+
+def show_desktop_popup(title: str, message: str) -> None:
+    log(f"[ALERT] {title}: {message}")
+    if sys.platform != "win32":
+        return
+
+    def _popup() -> None:
+        try:
+            import winsound
+            winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
+        except Exception:
+            pass
+        try:
+            # MB_OK | MB_ICONINFORMATION | MB_SYSTEMMODAL | MB_SETFOREGROUND | MB_TOPMOST
+            flags = 0x00000000 | 0x00000040 | 0x00001000 | 0x00010000 | 0x00040000
+            ctypes.windll.user32.MessageBoxW(0, str(message), str(title), flags)
+        except Exception as e:
+            log(f"Popup failed: {e}")
+
+    threading.Thread(target=_popup, daemon=True).start()
 
 
 def is_tradingview_running_windows() -> bool:
@@ -224,12 +267,18 @@ async def attach_and_inject(target: dict, active_ids: set) -> None:
 
     try:
         async with websockets.connect(ws_url, max_size=None) as ws:
-            bootstrap = f"window.__TVF_DISK_SEED__ = {read_seed_json()};\n{load_overlay_js()}"
+            bootstrap = (
+                f"window.__TVF_DISK_SEED__ = {read_seed_json()};\n"
+                f"window.__TVF_ALERTS_SEED__ = {read_alerts_seed_json()};\n"
+                f"{load_overlay_js()}"
+            )
             cmds = [
                 {"id": 1, "method": "Page.enable"},
                 {"id": 2, "method": "Runtime.enable"},
                 {"id": 3, "method": "Runtime.addBinding", "params": {"name": "tvfSaveBridge"}},
                 {"id": 4, "method": "Runtime.addBinding", "params": {"name": "tvfLogBridge"}},
+                {"id": 7, "method": "Runtime.addBinding", "params": {"name": "tvfAlertsSaveBridge"}},
+                {"id": 8, "method": "Runtime.addBinding", "params": {"name": "tvfNotifyBridge"}},
                 {"id": 5, "method": "Page.addScriptToEvaluateOnNewDocument", "params": {"source": bootstrap}},
                 {"id": 6, "method": "Runtime.evaluate", "params": {"expression": bootstrap, "includeCommandLineAPI": False}},
             ]
@@ -249,6 +298,17 @@ async def attach_and_inject(target: dict, active_ids: set) -> None:
                     payload = params.get("payload", "")
                     if bname == "tvfSaveBridge" and isinstance(payload, str):
                         await write_drawings_atomic(payload)
+                    elif bname == "tvfAlertsSaveBridge" and isinstance(payload, str):
+                        await write_alerts_atomic(payload)
+                    elif bname == "tvfNotifyBridge" and isinstance(payload, str):
+                        try:
+                            info = json.loads(payload)
+                            show_desktop_popup(
+                                info.get("title", "TradingViewFree Alert"),
+                                info.get("message", payload),
+                            )
+                        except Exception:
+                            show_desktop_popup("TradingViewFree Alert", payload)
                     elif bname == "tvfLogBridge" and isinstance(payload, str):
                         log(f"[Overlay] {payload}")
     except Exception as e:

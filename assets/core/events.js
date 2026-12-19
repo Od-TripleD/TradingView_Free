@@ -324,7 +324,7 @@ function isChartAreaTarget(target) {
   return true;
 }
 function isUiTarget(target) {
-  if (target && target.closest && target.closest(".tvd-inline-ta")) return true;
+  if (target && target.closest && target.closest(".tvd-inline-ta, #tvd-alerts-panel, #tvd-alert-toast-wrap")) return true;
   return (
     statusPill.contains(target) ||
     propBar.contains(target) ||
@@ -1953,15 +1953,383 @@ function scheduleAutoFitThenDisable(reason, delayMs = 350, attempt = 0) {
   }, delayMs);
 }
 
+
+// --- Unlimited Local Price Alerts (Native Topmost Windows Popup) ---
+const ALERTS_STORAGE_KEY = "tv_draw_alerts_v1";
+let tvfAlerts = [];
+const tvfLastPrices = {};
+
+function loadAlerts() {
+  try {
+    const disk = Array.isArray(window.__TVF_ALERTS_SEED__) ? window.__TVF_ALERTS_SEED__ : null;
+    const local = JSON.parse(localStorage.getItem(ALERTS_STORAGE_KEY) || "null");
+    if (disk && disk.length) tvfAlerts = disk;
+    else if (Array.isArray(local)) tvfAlerts = local;
+    else tvfAlerts = [];
+  } catch {
+    tvfAlerts = [];
+  }
+}
+
+function saveAlerts() {
+  const payload = JSON.stringify(tvfAlerts);
+  try { localStorage.setItem(ALERTS_STORAGE_KEY, payload); } catch {}
+  try {
+    if (typeof window.tvfAlertsSaveBridge === "function") window.tvfAlertsSaveBridge(payload);
+  } catch {}
+  refreshAlertBadge();
+  renderAlertsPanelList();
+}
+
+function getCurrentLivePrice(tv) {
+  const curTv = tv || tvChart();
+  if (!curTv || !curTv.series || typeof curTv.series.bars !== "function") return null;
+  try {
+    const bars = curTv.series.bars();
+    const lastIdx = typeof bars.lastIndex === "function" ? bars.lastIndex() : null;
+    if (lastIdx == null) return null;
+    const b = bars.valueAt(lastIdx);
+    if (!b) return null;
+    const close = Number(b[4]);
+    return Number.isFinite(close) ? close : null;
+  } catch {
+    return null;
+  }
+}
+
+function formatAlertPrice(p) {
+  if (!Number.isFinite(p)) return String(p);
+  const abs = Math.abs(p);
+  if (abs >= 1000) return p.toFixed(2);
+  if (abs >= 1) return p.toFixed(4).replace(/0+$/, "").replace(/\.$/, "");
+  return p.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+}
+
+function showInAppAlertToast(title, message) {
+  let wrap = document.getElementById("tvd-alert-toast-wrap");
+  if (!wrap) {
+    wrap = document.createElement("div");
+    wrap.id = "tvd-alert-toast-wrap";
+    wrap.style.cssText = "position:fixed;top:16px;right:16px;z-index:2147483647;display:flex;flex-direction:column;gap:8px;max-width:320px;font-family:" + UI_FONT_STACK + ";";
+    document.body.appendChild(wrap);
+  }
+  const card = document.createElement("div");
+  card.style.cssText = "background:#1e222d;border:1px solid #ff9800;border-left:4px solid #ff9800;color:#d1d4dc;padding:10px 12px;border-radius:6px;box-shadow:0 8px 24px rgba(0,0,0,0.45);font-size:12px;line-height:1.4;cursor:pointer;";
+  card.innerHTML = `<div style="font-weight:700;color:#ff9800;margin-bottom:2px;"></div><div style="color:#e0e3eb;"></div>`;
+  card.children[0].textContent = title;
+  card.children[1].textContent = message;
+  card.onclick = () => card.remove();
+  wrap.appendChild(card);
+  setTimeout(() => { try { card.remove(); } catch {} }, 12000);
+}
+
+function triggerDesktopAlert(title, message) {
+  showInAppAlertToast(title, message);
+  try {
+    if (typeof window.tvfNotifyBridge === "function") {
+      window.tvfNotifyBridge(JSON.stringify({ title, message }));
+      return;
+    }
+  } catch {}
+  try {
+    if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+      new Notification(title, { body: message });
+    }
+  } catch {}
+}
+
+function checkAlertsTick() {
+  const tv = tvChart();
+  if (!tv) return;
+  const sym = state.ticker || detectTicker();
+  const curPrice = getCurrentLivePrice(tv);
+  if (curPrice == null || !sym) return;
+
+  const prevPrice = tvfLastPrices[sym];
+  tvfLastPrices[sym] = curPrice;
+
+  let changed = false;
+  const eps = Math.max(Math.abs(curPrice) * 1e-6, 1e-8);
+
+  for (const al of tvfAlerts) {
+    if (!al.active || al.symbol !== sym) continue;
+    const target = Number(al.price);
+    if (!Number.isFinite(target)) continue;
+
+    let hit = false;
+    const cond = al.condition || "touch";
+    if (cond === "above") {
+      hit = curPrice >= target - eps;
+    } else if (cond === "below") {
+      hit = curPrice <= target + eps;
+    } else {
+      // "touch"
+      if (Math.abs(curPrice - target) <= eps) {
+        hit = true;
+      } else if (prevPrice != null) {
+        hit = (prevPrice < target && curPrice >= target) || (prevPrice > target && curPrice <= target);
+      }
+    }
+
+    if (hit) {
+      if (al.triggered && al.repeat) continue;
+      al.triggered = true;
+      al.triggeredAt = Date.now();
+      if (!al.repeat) al.active = false;
+      changed = true;
+      const condLabel = cond === "above" ? "cắt lên >=" : cond === "below" ? "cắt xuống <=" : "chạm mốc";
+      const noteTxt = al.note ? `\nGhi chú: ${al.note}` : "";
+      const title = `🔔 Cảnh báo giá: ${sym}`;
+      const msg = `${sym} đã ${condLabel} ${formatAlertPrice(target)}\nGiá hiện tại: ${formatAlertPrice(curPrice)}${noteTxt}`;
+      triggerDesktopAlert(title, msg);
+      nllLog(`Alert triggered: ${sym} ${cond} ${target} (cur=${curPrice})`);
+    } else if (al.repeat && al.triggered) {
+      // Re-arm repeating alert once price moves away from target
+      const dist = Math.abs(curPrice - target);
+      if (dist > Math.max(Math.abs(target) * 0.0005, eps * 5)) {
+        al.triggered = false;
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) saveAlerts();
+  const liveEl = document.getElementById("tvd-alert-live-price");
+  if (liveEl) liveEl.textContent = formatAlertPrice(curPrice);
+}
+
+function drawAlertLines() {
+  if (!frameTv || !tvfAlerts.length) return;
+  const sym = state.ticker;
+  const active = tvfAlerts.filter((a) => a.active && a.symbol === sym);
+  if (!active.length) return;
+  ctx.save();
+  ctx.font = `600 10px ${UI_FONT_STACK}`;
+  for (const al of active) {
+    const y = frameTv.ps.priceToCoordinate(Number(al.price), frameTv.fv);
+    if (!Number.isFinite(y) || y < -10 || y > chartRect.height + 10) continue;
+    const py = Math.round(y) + 0.5;
+    ctx.beginPath();
+    ctx.setLineDash([4, 4]);
+    ctx.moveTo(0, py);
+    ctx.lineTo(chartRect.width, py);
+    ctx.strokeStyle = "rgba(255, 152, 0, 0.72)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    const lbl = `🔔 ${formatAlertPrice(Number(al.price))}${al.note ? " · " + al.note : ""}`;
+    const tw = ctx.measureText(lbl).width + 10;
+    const lx = Math.max(4, chartRect.width - tw - 6);
+    const ly = py - 9;
+    ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(30, 34, 45, 0.9)";
+    ctx.strokeStyle = "rgba(255, 152, 0, 0.85)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(lx, ly, tw, 17, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#ffb74d";
+    ctx.fillText(lbl, lx + 5, ly + 12);
+  }
+  ctx.restore();
+}
+
+function refreshAlertBadge() {
+  const badge = document.getElementById("tvd-alert-badge");
+  if (!badge) return;
+  const count = tvfAlerts.filter((a) => a.active && a.symbol === state.ticker).length;
+  badge.textContent = String(count);
+  badge.style.display = count > 0 ? "inline" : "none";
+}
+
+function ensureAlertsPanel() {
+  let panel = document.getElementById("tvd-alerts-panel");
+  if (panel) return panel;
+  panel = document.createElement("div");
+  panel.id = "tvd-alerts-panel";
+  panel.style.cssText = [
+    "display:none",
+    "position:fixed",
+    "top:96px",
+    "right:64px",
+    "width:320px",
+    "max-height:70vh",
+    "background:#1e222d",
+    "border:1px solid #363a45",
+    "border-radius:8px",
+    "box-shadow:0 12px 32px rgba(0,0,0,0.55)",
+    "color:#d1d4dc",
+    "z-index:2147483645",
+    "flex-direction:column",
+    "overflow:hidden",
+    `font-family:${UI_FONT_STACK}`,
+    "font-size:12px",
+  ].join(";");
+
+  panel.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-bottom:1px solid #2a2e39;background:#181b25;">
+      <div style="font-weight:700;font-size:13px;color:#e0e3eb;">🔔 Cảnh báo giá (Không giới hạn)</div>
+      <button id="tvd-alert-close" type="button" style="background:none;border:none;color:#8a8f9b;cursor:pointer;font-size:16px;line-height:1;padding:0 4px;">×</button>
+    </div>
+    <div style="padding:10px 12px;border-bottom:1px solid #2a2e39;display:flex;flex-direction:column;gap:8px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;color:#8a8f9b;">
+        <span>Cặp: <b id="tvd-alert-sym" style="color:#e0e3eb;">--</b></span>
+        <span>Giá: <b id="tvd-alert-live-price" style="color:#ff9800;">--</b></span>
+      </div>
+      <div style="display:flex;gap:6px;">
+        <input id="tvd-alert-price-inp" type="number" step="any" placeholder="Nhập mức giá..." style="flex:1;background:#131722;border:1px solid #363a45;border-radius:5px;color:#e0e3eb;padding:6px 8px;font-size:12px;outline:none;" />
+        <select id="tvd-alert-cond-sel" style="background:#131722;border:1px solid #363a45;border-radius:5px;color:#e0e3eb;padding:6px 6px;font-size:11px;outline:none;">
+          <option value="touch">Chạm mốc</option>
+          <option value="above">Cắt lên (&gt;=)</option>
+          <option value="below">Cắt xuống (&lt;=)</option>
+        </select>
+      </div>
+      <input id="tvd-alert-note-inp" type="text" placeholder="Ghi chú (VD: MSS D, Buy limit...)" style="background:#131722;border:1px solid #363a45;border-radius:5px;color:#e0e3eb;padding:6px 8px;font-size:12px;outline:none;" />
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <label style="display:flex;align-items:center;gap:5px;font-size:11px;color:#b2b5be;cursor:pointer;">
+          <input id="tvd-alert-repeat-chk" type="checkbox" /> Lặp lại khi rời mốc
+        </label>
+        <div style="display:flex;gap:6px;">
+          <button id="tvd-alert-test-btn" type="button" style="background:#2a2e39;border:1px solid #363a45;border-radius:5px;color:#d1d4dc;padding:5px 8px;font-size:11px;cursor:pointer;">Test popup</button>
+          <button id="tvd-alert-add-btn" type="button" style="background:#ff9800;border:none;border-radius:5px;color:#131722;font-weight:700;padding:5px 10px;font-size:11px;cursor:pointer;">+ Thêm</button>
+        </div>
+      </div>
+    </div>
+    <div id="tvd-alert-list" style="overflow-y:auto;padding:8px 10px;display:flex;flex-direction:column;gap:6px;max-height:280px;"></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;padding:7px 12px;border-top:1px solid #2a2e39;background:#181b25;font-size:11px;color:#8a8f9b;">
+      <span id="tvd-alert-total">0 cảnh báo</span>
+      <button id="tvd-alert-clear-trig" type="button" style="background:none;border:none;color:#ef5350;cursor:pointer;font-size:11px;padding:0;">Xóa cái đã báo</button>
+    </div>
+  `;
+  document.body.appendChild(panel);
+
+  panel.querySelector("#tvd-alert-close").onclick = () => {
+    panel.style.display = "none";
+  };
+  panel.querySelector("#tvd-alert-test-btn").onclick = () => {
+    const sym = state.ticker || "DEMO";
+    triggerDesktopAlert(`🔔 Test cảnh báo: ${sym}`, `Popup đang hoạt động tốt!\nBạn sẽ thấy thông báo này ngay cả khi thu nhỏ TradingView.`);
+  };
+  panel.querySelector("#tvd-alert-add-btn").onclick = () => {
+    const priceVal = parseFloat(panel.querySelector("#tvd-alert-price-inp").value);
+    if (!Number.isFinite(priceVal)) {
+      panel.querySelector("#tvd-alert-price-inp").focus();
+      return;
+    }
+    const cond = panel.querySelector("#tvd-alert-cond-sel").value || "touch";
+    const note = (panel.querySelector("#tvd-alert-note-inp").value || "").trim();
+    const repeat = !!panel.querySelector("#tvd-alert-repeat-chk").checked;
+    tvfAlerts.unshift({
+      id: `al_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      symbol: state.ticker || detectTicker() || "DEFAULT",
+      price: priceVal,
+      condition: cond,
+      note,
+      active: true,
+      repeat,
+      triggered: false,
+      createdAt: Date.now(),
+      triggeredAt: null,
+    });
+    panel.querySelector("#tvd-alert-note-inp").value = "";
+    saveAlerts();
+  };
+  panel.querySelector("#tvd-alert-clear-trig").onclick = () => {
+    tvfAlerts = tvfAlerts.filter((a) => !a.triggered || a.active);
+    saveAlerts();
+  };
+
+  return panel;
+}
+
+function renderAlertsPanelList() {
+  const panel = document.getElementById("tvd-alerts-panel");
+  if (!panel) return;
+  const symEl = panel.querySelector("#tvd-alert-sym");
+  if (symEl) symEl.textContent = state.ticker || "--";
+  const totalEl = panel.querySelector("#tvd-alert-total");
+  const activeAll = tvfAlerts.filter((a) => a.active).length;
+  if (totalEl) totalEl.textContent = `${activeAll} đang bật / ${tvfAlerts.length} tổng`;
+
+  const list = panel.querySelector("#tvd-alert-list");
+  if (!list) return;
+  list.innerHTML = "";
+  if (!tvfAlerts.length) {
+    list.innerHTML = `<div style="color:#787b86;text-align:center;padding:16px 0;">Chưa có cảnh báo nào</div>`;
+    return;
+  }
+  const sorted = tvfAlerts.slice().sort((a, b) => {
+    const aCur = a.symbol === state.ticker ? 1 : 0;
+    const bCur = b.symbol === state.ticker ? 1 : 0;
+    if (aCur !== bCur) return bCur - aCur;
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    return (b.createdAt || 0) - (a.createdAt || 0);
+  });
+  for (const al of sorted) {
+    const row = document.createElement("div");
+    const isCur = al.symbol === state.ticker;
+    row.style.cssText = `display:flex;align-items:center;justify-content:space-between;gap:6px;padding:7px 8px;border-radius:6px;background:${isCur ? "#252936" : "#181b25"};border:1px solid ${al.active ? (isCur ? "#ff980066" : "#363a45") : "#2a2e39"};opacity:${al.active ? "1" : "0.6"};`;
+    const condTxt = al.condition === "above" ? ">=" : al.condition === "below" ? "<=" : "≈";
+    const info = document.createElement("div");
+    info.style.cssText = "min-width:0;flex:1;";
+    info.innerHTML = `<div style="font-weight:600;color:${al.active ? "#e0e3eb" : "#8a8f9b"};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${al.symbol} ${condTxt} ${formatAlertPrice(Number(al.price))}${al.repeat ? " ↻" : ""}</div><div style="font-size:10px;color:${al.active ? "#ff9800" : "#787b86"};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${al.note ? al.note + " · " : ""}${al.active ? "Đang theo dõi" : (al.triggered ? "Đã báo" : "Đang tắt")}</div>`;
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;gap:4px;flex-shrink:0;";
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.textContent = al.active ? "Tắt" : "Bật";
+    toggleBtn.style.cssText = "background:#2a2e39;border:1px solid #363a45;border-radius:4px;color:#d1d4dc;font-size:10px;padding:2px 6px;cursor:pointer;";
+    toggleBtn.onclick = () => {
+      al.active = !al.active;
+      if (al.active) al.triggered = false;
+      saveAlerts();
+    };
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.textContent = "×";
+    delBtn.style.cssText = "background:#2a2e39;border:1px solid #363a45;border-radius:4px;color:#ef5350;font-size:12px;padding:1px 6px;cursor:pointer;line-height:1.1;";
+    delBtn.onclick = () => {
+      tvfAlerts = tvfAlerts.filter((x) => x.id !== al.id);
+      saveAlerts();
+    };
+    actions.appendChild(toggleBtn);
+    actions.appendChild(delBtn);
+    row.appendChild(info);
+    row.appendChild(actions);
+    list.appendChild(row);
+  }
+}
+
+function toggleAlertsPanel() {
+  const panel = ensureAlertsPanel();
+  const show = panel.style.display === "none";
+  panel.style.display = show ? "flex" : "none";
+  if (show) {
+    const curPrice = getCurrentLivePrice();
+    const inp = panel.querySelector("#tvd-alert-price-inp");
+    if (inp && curPrice != null) inp.value = formatAlertPrice(curPrice);
+    const liveEl = panel.querySelector("#tvd-alert-live-price");
+    if (liveEl && curPrice != null) liveEl.textContent = formatAlertPrice(curPrice);
+    renderAlertsPanelList();
+  }
+}
+
+loadAlerts();
+
+refreshAlertBadge();
 setInterval(() => {
   if (!legacyMigrated) legacyMigrated = migrateLegacyShapes();
   dismissTvPopupsAndAds();
+  checkAlertsTick();
   const t = detectTicker();
   if (t !== state.ticker) {
     state.ticker = t;
     state.selectedId = null;
     refreshStatus();
     refreshPropBar();
+    refreshAlertBadge();
+    renderAlertsPanelList();
     scheduleAutoFitThenDisable("ticker", 400);
   }
 }, 400);
@@ -2090,6 +2458,7 @@ function frame() {
   ctx.clearRect(0, 0, chartRect.width, chartRect.height);
   if (axisRect.width > 0) axisCtx.clearRect(0, 0, axisRect.width, axisRect.height);
   try { drawReplayMask(); } catch {}
+  try { drawAlertLines(); } catch {}
   for (const s of getShapes()) {
     if (!isShapeVisibleOnTf(s, frameTv)) continue;
     drawShape(s, s.id === state.selectedId || state.selectedIds.has(s.id), s.id === state.hoverId);

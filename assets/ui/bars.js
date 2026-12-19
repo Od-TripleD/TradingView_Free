@@ -144,6 +144,17 @@ const uiSaved = loadUiState();
   };
   statusPill.appendChild(pillReplayBtn);
 
+  const pillAlertBtn = document.createElement("button");
+  pillAlertBtn.className = "tvd-btn";
+  pillAlertBtn.style.cssText = "position:relative;gap:3px;";
+  pillAlertBtn.title = "Cảnh báo giá không giới hạn (Alerts)";
+  pillAlertBtn.innerHTML = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg><span id="tvd-alert-badge" style="font-size:10px;font-weight:600;color:#ff9800;display:none;">0</span>`;
+  pillAlertBtn.onclick = (ev) => {
+    ev.stopPropagation();
+    if (typeof toggleAlertsPanel === "function") toggleAlertsPanel();
+  };
+  statusPill.appendChild(pillAlertBtn);
+
   function captureChartCanvas() {
     const container =
       document.querySelector(".layout__area--center") ||
@@ -300,7 +311,7 @@ const uiSaved = loadUiState();
 
   let favOpen = !!uiSaved.favOpen;
   let pillCollapsed = uiSaved.pillCollapsed !== undefined ? !!uiSaved.pillCollapsed : !state.config.autoStartExpanded;
-  const pillExpandedChildren = [pillDrag, pillText, modeSwitchBtn, sep1, pillMagBtn, stayToggleBtn, sep2, pillUndo, pillRedo, pillTrash, sep3, pillStarBtn, pillCamBtn, pillCfg, pillCollapseBtn];
+  const pillExpandedChildren = [pillDrag, pillText, modeSwitchBtn, sep1, pillMagBtn, stayToggleBtn, sep2, pillUndo, pillRedo, pillTrash, sep3, pillStarBtn, pillReplayBtn, pillAlertBtn, pillCamBtn, pillCfg, pillCollapseBtn];
 
   function positionFavBar() {
     if (!favOpen || pillCollapsed) {
