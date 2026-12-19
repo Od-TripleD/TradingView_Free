@@ -15,7 +15,7 @@ dist/
 
 # File cấu hình nhạy cảm (nếu sau này có thêm API key/token)
 .env
-
+TradingViewFree.spec
 # File rác của hệ điều hành & trình soạn thảo
 .vscode/
 .idea/
