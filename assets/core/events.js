@@ -1922,7 +1922,7 @@ function setTvAutoScaleState(tv, enabled) {
   return applied;
 }
 
-function scheduleAutoFitThenDisable(reason, delayMs = 40, attempt = 0) {
+function scheduleAutoFitThenDisable(reason, delayMs = 350, attempt = 0) {
   if (state.config.autoFitThenDisable === false) return;
   cancelAutoScaleTimers();
   autoScaleTimer = setTimeout(() => {
@@ -1932,7 +1932,7 @@ function scheduleAutoFitThenDisable(reason, delayMs = 40, attempt = 0) {
     const isOn = getTvAutoScaleState(tv);
     if (isOn === null) {
       if (attempt < 8) {
-        scheduleAutoFitThenDisable(reason, 120, attempt + 1);
+        scheduleAutoFitThenDisable(reason, 350, attempt + 1);
       }
       return;
     }
@@ -2339,7 +2339,7 @@ setInterval(() => {
     refreshPropBar();
     refreshAlertBadge();
     renderAlertsPanelList();
-    scheduleAutoFitThenDisable("ticker", 120);
+    scheduleAutoFitThenDisable("ticker", 400);
   }
 }, 400);
 
@@ -2447,7 +2447,7 @@ function frame() {
     if (curRes && curRes !== lastFrameResolution) {
       const isInitRes = !lastFrameResolution;
       lastFrameResolution = curRes;
-      scheduleAutoFitThenDisable(isInitRes ? "init" : "timeframe", isInitRes ? 200 : 40);
+      scheduleAutoFitThenDisable(isInitRes ? "init" : "timeframe", isInitRes ? 500 : 350);
       let changedSel = false;
       for (const s of getShapes()) {
         if (state.selectedIds.has(s.id) && !isShapeVisibleOnTf(s, frameTv)) {
