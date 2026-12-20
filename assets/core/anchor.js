@@ -616,20 +616,23 @@
     try { res = tv.c.resolution(); } catch { return null; }
     const parsed = parseResolutionUnit(res);
     if (!parsed) return null;
-    // M1 - M15 (and < 1H) -> show on < 1H
-    if (parsed.sec < 3600) {
-      return buildVisibilityPreset("lt1h");
+    const order = ["seconds", "minutes", "hours", "days", "weeks", "months"];
+    const curIdx = order.indexOf(parsed.unit);
+    if (curIdx === -1) return createDefaultTfVisibility();
+    const overrides = {};
+    for (let i = 0; i < order.length; i++) {
+      const u = order[i];
+      const bounds = TF_VIS_BOUNDS[u];
+      if (i < curIdx) {
+        overrides[u] = { enabled: true, min: bounds[0], max: bounds[1] };
+      } else if (i === curIdx) {
+        const maxVal = Math.max(bounds[0], Math.min(bounds[1], parsed.value));
+        overrides[u] = { enabled: true, min: bounds[0], max: maxVal };
+      } else {
+        overrides[u] = { enabled: false };
+      }
     }
-    // 1H - 4H (and < 1D) -> show on < 1D
-    if (parsed.sec < 86400) {
-      return buildVisibilityPreset("lt1d");
-    }
-    // D1 - W1 (and < 1M) -> show on < Month
-    if (parsed.sec < 2592000) {
-      return buildVisibilityPreset("lt1m");
-    }
-    // Monthly+ -> show on all timeframes
-    return createDefaultTfVisibility();
+    return createDefaultTfVisibility(overrides);
   }
 
   function isShapeVisibleOnTf(shape, tv) {

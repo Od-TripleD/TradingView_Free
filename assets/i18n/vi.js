@@ -90,7 +90,7 @@ I18N.vi = {
     visLockShape: "Khóa vị trí nét vẽ",
     visAllTimeframes: "Hiển thị trên mọi khung thời gian",
     autoTfVisibility: "Tự động giới hạn TF hiển thị khi vẽ",
-    helpAutoTfVisibility: "Vẽ ở M1-M15 mặc định hiện <1H; vẽ ở 1H-4H hiện <D1; vẽ ở D1-W1 hiện <Tháng.",
+    helpAutoTfVisibility: "Nét vẽ chỉ hiển thị từ khung đang vẽ trở xuống (VD: vẽ ở M15 chỉ thấy ở M15 trở xuống; vẽ ở M1 chỉ thấy ở M1 trở xuống).",
     visSeconds: "Giây (Seconds)",
     visMinutes: "Phút (Minutes)",
     visHours: "Giờ (Hours)",

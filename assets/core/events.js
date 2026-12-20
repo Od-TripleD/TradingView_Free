@@ -1922,7 +1922,7 @@ function setTvAutoScaleState(tv, enabled) {
   return applied;
 }
 
-function scheduleAutoFitThenDisable(reason, delayMs = 350, attempt = 0) {
+function scheduleAutoFitThenDisable(reason, delayMs = 40, attempt = 0) {
   if (state.config.autoFitThenDisable === false) return;
   cancelAutoScaleTimers();
   autoScaleTimer = setTimeout(() => {
@@ -1932,7 +1932,7 @@ function scheduleAutoFitThenDisable(reason, delayMs = 350, attempt = 0) {
     const isOn = getTvAutoScaleState(tv);
     if (isOn === null) {
       if (attempt < 8) {
-        scheduleAutoFitThenDisable(reason, 350, attempt + 1);
+        scheduleAutoFitThenDisable(reason, 120, attempt + 1);
       }
       return;
     }
@@ -1942,13 +1942,22 @@ function scheduleAutoFitThenDisable(reason, delayMs = 350, attempt = 0) {
     } else {
       setTvAutoScaleState(tv, true);
       nllLog(`Auto scale (${reason}): was OFF -> turned ON (fit to screen)`);
-      autoScaleTurnOffTimer = setTimeout(() => {
-        autoScaleTurnOffTimer = null;
+      // Turn off quickly right after the next render pass (~35-45ms) so immediate clicks never lag
+      let turnedOff = false;
+      const finishOff = () => {
+        if (turnedOff) return;
+        turnedOff = true;
+        if (autoScaleTurnOffTimer) {
+          clearTimeout(autoScaleTurnOffTimer);
+          autoScaleTurnOffTimer = null;
+        }
         if (state.config.autoFitThenDisable === false) return;
         const curTv = tvChart();
         setTvAutoScaleState(curTv, false);
         nllLog(`Auto scale (${reason}): turned OFF after fit`);
-      }, 250);
+      };
+      autoScaleTurnOffTimer = setTimeout(finishOff, 60);
+      requestAnimationFrame(() => requestAnimationFrame(finishOff));
     }
   }, delayMs);
 }
@@ -2330,7 +2339,7 @@ setInterval(() => {
     refreshPropBar();
     refreshAlertBadge();
     renderAlertsPanelList();
-    scheduleAutoFitThenDisable("ticker", 400);
+    scheduleAutoFitThenDisable("ticker", 120);
   }
 }, 400);
 
@@ -2438,7 +2447,7 @@ function frame() {
     if (curRes && curRes !== lastFrameResolution) {
       const isInitRes = !lastFrameResolution;
       lastFrameResolution = curRes;
-      scheduleAutoFitThenDisable(isInitRes ? "init" : "timeframe", isInitRes ? 500 : 350);
+      scheduleAutoFitThenDisable(isInitRes ? "init" : "timeframe", isInitRes ? 200 : 40);
       let changedSel = false;
       for (const s of getShapes()) {
         if (state.selectedIds.has(s.id) && !isShapeVisibleOnTf(s, frameTv)) {

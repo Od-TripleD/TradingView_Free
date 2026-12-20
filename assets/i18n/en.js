@@ -90,7 +90,7 @@ I18N.en = {
     visLockShape: "Lock position",
     visAllTimeframes: "Show on all timeframes",
     autoTfVisibility: "Auto-set visibility by timeframe when drawing",
-    helpAutoTfVisibility: "M1-M15 defaults to <1H, 1H-4H defaults to <D1, D1-W1 defaults to <Month.",
+    helpAutoTfVisibility: "Drawings are visible only on the current timeframe and lower (e.g., M15 -> M15 and below).",
     visSeconds: "Seconds",
     visMinutes: "Minutes",
     visHours: "Hours",
