@@ -487,45 +487,47 @@ overlay.addEventListener("mousedown", (e) => {
     if (!tv || !tv.series || typeof tv.series.bars !== "function") return;
     const idx = Math.round(tv.ts.coordinateToFloatIndex(rawX));
     const bars = tv.series.bars();
-    const barLeft = bars.valueAt(idx - 1);
-    const barMid = bars.valueAt(idx);
-    const barRight = bars.valueAt(idx + 1);
-    if (!barLeft || !barMid || !barRight) return;
-    const leftHigh = barLeft[2];
-    const leftLow = barLeft[3];
-    const rightHigh = barRight[2];
-    const rightLow = barRight[3];
-    if (!Number.isFinite(leftHigh) || !Number.isFinite(leftLow) || !Number.isFinite(rightHigh) || !Number.isFinite(rightLow)) return;
-    let topPrice = null;
-    let bottomPrice = null;
-    let isBullish = false;
-    if (rightLow > leftHigh) {
-      topPrice = rightLow;
-      bottomPrice = leftHigh;
-      isBullish = true;
-    } else if (rightHigh < leftLow) {
-      topPrice = leftLow;
-      bottomPrice = rightHigh;
-      isBullish = false;
-    } else {
-      return;
-    }
     const lastIdx = typeof bars.lastIndex === "function" ? bars.lastIndex() : idx + 1;
-    let endIdx = Number.isFinite(lastIdx) && lastIdx >= idx + 1 ? lastIdx : idx + 1;
-    let touched = false;
-    for (let j = idx + 2; j <= endIdx; j++) {
-      const b = bars.valueAt(j);
-      if (!b || !Number.isFinite(b[2]) || !Number.isFinite(b[3])) continue;
-      if (isBullish ? b[3] <= topPrice : b[2] >= bottomPrice) {
-        endIdx = j;
-        touched = true;
-        break;
+    const safeLastIdx = Number.isFinite(lastIdx) && lastIdx >= idx + 1 ? lastIdx : idx + 1;
+
+    function detectFvgAt(midIdx) {
+      const barLeft = bars.valueAt(midIdx - 1);
+      const barMid = bars.valueAt(midIdx);
+      const barRight = bars.valueAt(midIdx + 1);
+      if (!barLeft || !barMid || !barRight) return null;
+      const leftHigh = barLeft[2];
+      const leftLow = barLeft[3];
+      const rightHigh = barRight[2];
+      const rightLow = barRight[3];
+      if (!Number.isFinite(leftHigh) || !Number.isFinite(leftLow) || !Number.isFinite(rightHigh) || !Number.isFinite(rightLow)) return null;
+      let topPrice = null;
+      let bottomPrice = null;
+      let isBullish = false;
+      if (rightLow > leftHigh) {
+        topPrice = rightLow;
+        bottomPrice = leftHigh;
+        isBullish = true;
+      } else if (rightHigh < leftLow) {
+        topPrice = leftLow;
+        bottomPrice = rightHigh;
+        isBullish = false;
+      } else {
+        return null;
       }
+      let endIdx = safeLastIdx;
+      let touched = false;
+      for (let j = midIdx + 2; j <= safeLastIdx; j++) {
+        const b = bars.valueAt(j);
+        if (!b || !Number.isFinite(b[2]) || !Number.isFinite(b[3])) continue;
+        if (isBullish ? b[3] <= topPrice : b[2] >= bottomPrice) {
+          endIdx = j;
+          touched = true;
+          break;
+        }
+      }
+      return { leftIdx: midIdx - 1, topPrice, bottomPrice, isBullish, touched, endIdx };
     }
-    const tLeft = barIndexToTime(tv, idx - 1);
-    const tRight = barIndexToTime(tv, touched ? endIdx : endIdx + 1);
-    nllLog(`FVG: idx=${idx} end=${endIdx} last=${lastIdx} touched=${touched}`);
-    if (tLeft == null || tRight == null) return;
+
     let tfLabel = "";
     try {
       const parsed = parseResolutionUnit(tv.c.resolution());
@@ -535,12 +537,62 @@ overlay.addEventListener("mousedown", (e) => {
         if (p) tfLabel = `${p}${parsed.value}`;
       }
     } catch {}
+    const labelText = tfLabel ? `fvg ${tfLabel}` : "fvg";
+
+    if (e.ctrlKey || e.metaKey) {
+      const found = [];
+      for (let mid = idx; mid <= safeLastIdx - 1; mid++) {
+        const f = detectFvgAt(mid);
+        if (!f || f.touched) continue;
+        const tLeft = barIndexToTime(tv, f.leftIdx);
+        const tRight = barIndexToTime(tv, f.endIdx + 1);
+        if (tLeft == null || tRight == null) continue;
+        const dup = shapes.some((sh) =>
+          sh.tool === "box" &&
+          Array.isArray(sh.pts) &&
+          sh.pts.length >= 2 &&
+          sh.pts[0]?.time === tLeft &&
+          sh.pts[0]?.price === f.topPrice &&
+          sh.pts[1]?.price === f.bottomPrice
+        );
+        if (dup) continue;
+        found.push({ tLeft, tRight, topPrice: f.topPrice, bottomPrice: f.bottomPrice });
+      }
+      nllLog(`FVG batch (Ctrl+Click): found=${found.length} from=${idx} to=${safeLastIdx}`);
+      if (found.length) {
+        pushHistory();
+        const createdIds = [];
+        for (const f of found) {
+          const s = buildShapeFromPreset("box", [
+            { time: f.tLeft, price: f.topPrice },
+            { time: f.tRight, price: f.bottomPrice },
+          ]);
+          s.text = labelText;
+          shapes.push(s);
+          createdIds.push(s.id);
+        }
+        state.selectedIds = new Set(createdIds);
+        state.selectedId = createdIds[createdIds.length - 1];
+        saveDb();
+        refreshStatus();
+        refreshPropBar();
+      }
+      if (!state.config.stayInDrawingMode) selectTool("cursor");
+      return;
+    }
+
+    const fvg = detectFvgAt(idx);
+    if (!fvg) return;
+    const tLeft = barIndexToTime(tv, fvg.leftIdx);
+    const tRight = barIndexToTime(tv, fvg.touched ? fvg.endIdx : fvg.endIdx + 1);
+    nllLog(`FVG: idx=${idx} end=${fvg.endIdx} last=${safeLastIdx} touched=${fvg.touched}`);
+    if (tLeft == null || tRight == null) return;
     pushHistory();
     const s = buildShapeFromPreset("box", [
-      { time: tLeft, price: topPrice },
-      { time: tRight, price: bottomPrice },
+      { time: tLeft, price: fvg.topPrice },
+      { time: tRight, price: fvg.bottomPrice },
     ]);
-    s.text = tfLabel ? `fvg ${tfLabel}` : "fvg";
+    s.text = labelText;
     shapes.push(s);
     setSingleSelection(s.id);
     saveDb();
