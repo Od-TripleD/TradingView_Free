@@ -541,7 +541,8 @@ overlay.addEventListener("mousedown", (e) => {
 
     if (e.ctrlKey || e.metaKey) {
       const found = [];
-      for (let mid = idx; mid <= safeLastIdx - 1; mid++) {
+      // Exclude the currently forming last candle (safeLastIdx); stop at mid = safeLastIdx - 2
+      for (let mid = idx; mid <= safeLastIdx - 2; mid++) {
         const f = detectFvgAt(mid);
         if (!f || f.touched) continue;
         const tLeft = barIndexToTime(tv, f.leftIdx);
